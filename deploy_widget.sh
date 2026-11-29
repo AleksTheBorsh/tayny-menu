@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Выкатка виджета на сайт (запускать ТОЛЬКО на нашем боксе). Сниппеты в Tilda при этом НЕ меняются:
-#  1) код и статика (widget.js, menupdf.js, logo.png, фото) — коммитом в tayny-live (если что-то изменилось);
+#  1) код и статика (widget.js, menupdf.js, logo.png, фото, pdfimg/, pdffont/) — коммитом в tayny-live (если что-то изменилось);
 #  2) version.json → хэш последнего коммита с кодом. Постоянный loader.js на страницах подхватит его
 #     в течение ~5 минут (столько CDN GitHub держит version.json).
 # Откат:  ./deploy_widget.sh --rollback <хэш>   — просто переписывает version.json на старую версию.
 set -euo pipefail
 CODE="$(cd "$(dirname "$0")" && pwd)"; LIVE="${TAYNY_LIVE_DIR:-$(dirname "$CODE")/tayny-live}"
 REPO=AleksTheBorsh/tayny-live
-FILES=(widget.js menupdf.js logo.png 'sec_*.jpg' kam_hero.jpg)     # pathspec для git (глоб в кавычках)
+FILES=(widget.js menupdf.js logo.png 'sec_*.jpg' kam_hero.jpg pdfimg pdffont)   # pathspec для git (глоб в кавычках)
 g() { git -C "$LIVE" "$@"; }
 sync() { g fetch -q origin && g reset -q --hard origin/main; }
 push_retry() { for i in 1 2 3; do g push -q origin HEAD 2>/dev/null && return 0; sync; "$@"; done; echo "push не прошёл" >&2; return 1; }
@@ -18,6 +18,8 @@ write_version() {
 }
 copy_code() {
   cp "$CODE"/widget.js "$CODE"/menupdf.js "$CODE"/logo.png "$CODE"/sec_*.jpg "$CODE"/kam_hero.jpg "$LIVE"/
+  # картинки для пустот PDF и шрифт Montserrat — зеркалом (удалённые у нас удаляются и там)
+  for d in pdfimg pdffont; do rm -rf "$LIVE/$d"; cp -r "$CODE/$d" "$LIVE/$d"; done
   g add -- "${FILES[@]}"; g diff --cached --quiet || g commit -q -m "widget $(date '+%Y-%m-%d %H:%M')"
 }
 

@@ -107,8 +107,9 @@
           var done = function () { pbtn.disabled = false; pbtn.innerHTML = o; };
           ensurePdf(function () {
             TKPDF.getLogo(IMGBASE + '/logo.png', function (logo) {
-              try { TKPDF.download(groups, { mode: mode, logo: logo, fname: TKPDF.fileName(title, mode) }); } catch (e) {}
-              done();
+              // шрифт и картинки для пустот menupdf.js тянет с того же CDN (base), что и сам виджет
+              try { TKPDF.download(groups, { mode: mode, logo: logo, base: IMGBASE, fname: TKPDF.fileName(title, mode) }, done); }
+              catch (e) { done(); }
             });
           }, function () { done(); alert('Не удалось сформировать PDF (нет связи с CDN).'); });
         };

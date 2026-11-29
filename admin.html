@@ -161,8 +161,10 @@ async function genPdf(gi,e,mode){
   catch(_){ toast('Не удалось прочитать меню'); return; }
   const g=(d.groups||[]).find(x=>x.title===title);
   if(!g){ toast('Раздел не найден'); return; }
+  // два прохода: раскладка → картинки в пустоты → файл (несколько секунд на большом разделе)
   TKPDF.getLogo('logo.png',function(logo){
-    try{ TKPDF.download([g],{mode:mode,logo:logo,fname:TKPDF.fileName(g.title,mode)}); }
+    try{ TKPDF.download([g],{mode:mode,logo:logo,base:'',fname:TKPDF.fileName(g.title,mode)},function(err){
+      if(err) toast('PDF собран без картинок: '+(err.message||err),6000); }); }
     catch(err){ toast('Ошибка PDF: '+err.message,6000); }
   });
 }

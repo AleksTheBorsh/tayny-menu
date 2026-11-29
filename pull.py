@@ -44,6 +44,7 @@ SECTIONS = OrderedDict([('4609', 'Основное меню'), ('4614', 'Мен�
                         ('4612', 'Детское меню'), ('4610', 'Винная карта'),
                         ('4613', 'Банкетное меню'), ('4611', 'Прочее')])
 TYPE = {'1195452': 'brand', '1195451': 'sostav', '1207278': 'vyhod',
+        '1350522': 'brand_en', '1350521': 'sostav_en',      # английские: «Фирменное название ENG», «Состав ENG»
         '10032': 'kcal', '10033': 'bel', '10034': 'jir', '10035': 'ugl'}
 props = {}
 for d in dat:
@@ -55,6 +56,13 @@ GDELIV = {d.get('ObjectIdent'): (d.get('PropertyVal') or '').strip()
           for d in dat
           if d.get('ObjectRefNo') == '13' and d.get('RKTypeIdent') == '1195455'
           and (d.get('PropertyVal') or '').strip()}
+
+# английское имя группы — «Наименование для доставки ENG» (тип 1000024, тоже ObjectRefNo=13)
+GDELIV_EN = {d.get('ObjectIdent'): (d.get('PropertyVal') or '').strip()
+             for d in dat
+             if d.get('ObjectRefNo') == '13' and d.get('RKTypeIdent') == '1000024'
+             and (d.get('PropertyVal') or '').strip()}
+SEG_EN = {}   # (раздел, русское имя папки) → английское; заполняет subcat_of
 
 alrg = defaultdict(set)
 for d in da:
@@ -120,13 +128,16 @@ def gchain(gid):
     return list(reversed(out))
 
 
-def subcat_of(mi):
+def subcat_of(mi, sec=None):
     """Подкатегория = папки ниже корня-раздела, через « · », с доставочными именами."""
     ch = gchain(mi.get('Parent'))
     if ch and CAT[ch[0]].get('Name') == 'Все':      # глобальный корень торговых групп
         ch = ch[1:]
     if ch:
         levels = ch[1:] or ch[:1]                   # без корня-раздела; если ниже нечего — сам корень
+        for g in levels:                            # запоминаем английские имена папок (для PDF)
+            if GDELIV_EN.get(g) and gname(g):
+                SEG_EN[(sec, gname(g))] = GDELIV_EN[g]
         return ' · '.join(x for x in (gname(g) for g in levels) if x and x.strip() not in HIDE_LEVEL) or 'Прочее'
     # запасной путь: старый разбор «Пути по группам», если группа не нашлась в CATEGLIST
     parts = [x for x in (mi.get('CategPath') or '').split('\\') if x]
@@ -143,21 +154,22 @@ for ident, mi in MI.items():
     secs = [s for s in SECTIONS if s in groups]
     if not secs:
         continue                                   # нет классификации «Меню для сайта» → пропуск
-    subcat = subcat_of(mi)
     p = props.get(ident, {})
     bju = {k: p[k] for k in ('kcal', 'bel', 'jir', 'ugl') if _num(p.get(k)) > 0}   # «0» в кассе = не заполнено
     item = OrderedDict(
         id=ident,
         name=p.get('brand') or mi.get('Name'),
+        name_en=p.get('brand_en') or '',
         pos_name=mi.get('Name'),
         desc=p.get('sostav') or '',
+        desc_en=p.get('sostav_en') or '',
         weight=p.get('vyhod') or '',   # только «Выход готового блюда»; пусто — ничего не придумываем
         price=round(price.get(ident, 0) / 100) if price.get(ident) else None,
         allergens=sorted(a for a in alrg.get(ident, []) if a),
         bju=bju,
     )
     for s in secs:
-        buckets[s].setdefault(subcat, []).append(item)
+        buckets[s].setdefault(subcat_of(mi, s), []).append(item)
     n += 1
 
 out = OrderedDict(restaurant='Тайны Камчатки', total=n, groups=[])
@@ -170,7 +182,9 @@ for s, title in SECTIONS.items():
     cats = tidy(title, OrderedDict((t, sorted(v, key=lambda x: x['name'].lower())) for t, v in cats.items()))
     g = OrderedDict(title=title, count=sum(len(v) for v in cats.values()), categories=[])
     for cname, items in cats.items():
-        g['categories'].append(OrderedDict(title=cname, items=items))
+        # английское имя папки — по её последнему уровню («Десерты · Мороженое…» → имя «Мороженого…»)
+        g['categories'].append(OrderedDict(title=cname, title_en=SEG_EN.get((s, cname.split(' · ')[-1]), ''),
+                                           items=items))
     out['groups'].append(g)
 
 HERE = os.path.dirname(os.path.abspath(__file__))

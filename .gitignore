@@ -6,3 +6,7 @@ order.json.tmp
 __pycache__/
 *.pyc
 *.tmp
+# сырьё генерации картинок для PDF (готовые — в pdfimg/)
+_imgwork/raw/
+_imgwork/test/
+_imgwork/up/
