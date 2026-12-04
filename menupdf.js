@@ -165,7 +165,8 @@
         var items = cat.items || [];
         if (!items.length) return;
         var solo = isSolo(cat.title), id = 's:' + k;
-        cats[k] = { title: lastSeg(cat.title), sec: g.title, n: items.length, first: first };
+        cats[k] = { title: lastSeg(cat.title), sec: g.title, n: items.length, first: first,
+                    root: String(cat.title || '').split(' · ')[0] };
         // новая страница: раздел (кроме первого), «одиночная» папка и папка после неё — всегда;
         // остальные — если 1-й проход решил, что целиком не влезают в остаток страницы
         var br = (first && gi > 0) || breakNext || (solo && !first) || !!(plan && plan.breaks[id]);
@@ -212,6 +213,16 @@
     if (plan && (plan.push > 0 || plan.pushBreak))
       content.push(mark('r:push', plan.pushBreak ? { pageBreak: 'before', margin: [0, plan.push, 0, 0] } : { margin: [0, plan.push, 0, 0] }));
     content.push(requisites(F, hasVeg), mark('r:e'));
+    // 🚩 «семья» папок: папка и идущие следом её подпапки («Десерты» + «Десерты · Мороженое…»,
+    // «Напитки» + «Напитки · Лимонад») не разрываются между страницами (ШЕФ 04.12): если вся семья
+    // не влезает в остаток страницы — она целиком начинается с новой. end — индекс последней папки семьи.
+    cats.forEach(function (ct, i) {
+      var prev = cats[i - 1];
+      if (prev && prev.sec === ct.sec && prev.root === ct.root) { ct.end = i; return; }   // член семьи — сам по себе
+      var e = i;
+      while (cats[e + 1] && cats[e + 1].sec === ct.sec && cats[e + 1].root === ct.root) e++;
+      ct.end = e;
+    });
     if (st) st.cats = cats;
     var dd = {
       pageSize: 'A4', pageMargins: [ML, MT, MR, MB],
@@ -226,24 +237,51 @@
       defaultStyle: { font: F.body, lineHeight: 1.05 }
     };
     if (!plan && st) {
-      st.rec = {}; st.breaks = {};
-      // 🚩 папка не влезает целиком в остаток страницы → с новой страницы (как в бумажном меню).
+      st.rec = {}; st.breaks = {}; st.famBreak = {};
+      // 🚩 папка (вместе с подпапками) не влезает целиком в остаток страницы → с новой страницы.
       // pdfmake зовёт функцию по разу на узел, сверху вниз; после «true» перекладывает документ заново —
       // поэтому записанные координаты меток окончательные.
-      dd.pageBreakBefore = function (node, following) {
+      dd.pageBreakBefore = function (node, following, nextPage) {
         var id = node.id;
         if (!id) return false;
         st.rec[id] = node.startPosition;
         if (id.charAt(0) !== 's') return false;
         var k = +id.slice(2), cat = cats[k];
         if (!cat || cat.first || node.startPosition.top <= MT + 2) return false;
-        var lastId = 'e:' + k + ':' + (cat.n - 1);
-        for (var i = 0; i < following.length; i++) if (following[i].id === lastId) return false;
+        var top0 = node.startPosition.top;
+        function endOf(e) { return 'e:' + e + ':' + (cats[e].n - 1); }
+        function onThisPage(e) {
+          for (var i = 0; i < following.length; i++) if (following[i].id === endOf(e)) return true;
+          return false;
+        }
+        var famOn = cat.end > k && !(st.noFam && st.noFam[id]);
+        if (onThisPage(famOn ? cat.end : k)) return false;     // папка (с подпапками) влезает — идёт следом
+        // семья на свежей странице поместится целиком? (высота = кусок здесь + кусок на следующей)
+        if (famOn) {
+          var here = top0, there = null, pref = new RegExp('^e:(\\d+):');
+          following.forEach(function (n) { var m = pref.exec(n.id || ''); if (m && +m[1] >= k && +m[1] <= cat.end) here = Math.max(here, n.startPosition.top); });
+          (nextPage || []).forEach(function (n) { if (n.id === endOf(cat.end)) there = n.startPosition.top; });
+          var fits = there != null && (here - top0) + (there - MT) <= BOTTOM - MT;
+          // не поместится нигде → как обычная папка: переносим, только если сама папка не влезает
+          if (!fits && onThisPage(k)) return false;
+          if (onThisPage(k)) st.famBreak[id] = 1;             // перенос только ради семьи — его можно откатить
+        }
         st.breaks[id] = 1;
         return true;
       };
     }
     return dd;
+  }
+
+  // 🚩 реквизиты одни на последней странице (лист ради юр. строчек) — откатываем последний перенос
+  // «ради семьи» и раскладываем заново. Возвращает id папки, для которой выключить правило семьи, или null.
+  function relaxFor(st) {
+    var re = st.rec && st.rec['r:e'], last = 0;
+    if (!re) return null;
+    Object.keys(st.rec).forEach(function (id) { if (id.charAt(0) === 'e') last = Math.max(last, st.rec[id].pageNumber); });
+    if (re.pageNumber <= last) return null;
+    var ids = Object.keys(st.famBreak || {}).sort(function (a, b) { return a.slice(2) - b.slice(2); });
+    return ids.length ? ids[ids.length - 1] : null;
   }
 
   // по координатам меток 1-го прохода: где пустота и какую картинку туда поставить
@@ -350,7 +388,16 @@
       var fonts = fontsOk ? FONTS : undefined, st = {};
       try {
         var useImg = opts.images != null ? !!opts.images : IMAGES;
-        W.pdfMake.createPdf(build(groups, opts, null, st), null, fonts).getBuffer(function () {
+        var pass1 = function (noFam, tries, done) {
+          st = { noFam: noFam };
+          try {
+            W.pdfMake.createPdf(build(groups, opts, null, st), null, fonts).getBuffer(function () {
+              var r = tries > 0 && relaxFor(st);
+              if (r) { noFam[r] = 1; pass1(noFam, tries - 1, done); } else done();
+            });
+          } catch (e) { simple(e); }
+        };
+        pass1({}, 3, function () {
           // без картинок план всё равно нужен: те же разрывы и реквизиты, прижатые к низу последней страницы
           (useImg ? getIndex : function (b, cb2) { cb2({}); })(base, function (idx) {
             var plan;
@@ -374,6 +421,6 @@
     });
   }
 
-  W.TKPDF = { doc: doc, build: build, makePlan: makePlan, download: download, fileName: fileName, getLogo: getLogo,
+  W.TKPDF = { doc: doc, build: build, makePlan: makePlan, relaxFor: relaxFor, download: download, fileName: fileName, getLogo: getLogo,
               num: num, bjuLine: bjuLine, themeOf: themeOf, FONTS: FONTS };
 })(typeof window !== 'undefined' ? window : globalThis);
